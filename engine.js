@@ -99,7 +99,7 @@ var ENG = (function () {
     return { sets: sets, lo: lo, hi: hi, rest: rest };
   }
   // Fill each slot of a day with an exercise for this location.
-  function buildDay(plan, dayIdx, loc, profile, prefs) {
+  function buildDay(plan, dayIdx, loc, profile, prefs, feel) {
     var day = plan.days[dayIdx % plan.days.length];
     // Lifting time left after the warm-up, cool-down and any cardio finisher.
     var budget = (profile.length || 45) * 60 - 600 - (finisherOn(profile) ? finisher(profile, loc).secs + 60 : 0);
@@ -179,6 +179,17 @@ var ENG = (function () {
     // Short sessions: trim to 3 sets and shorter rests so the minimum 3 exercises still fit.
     var limit = fullBudget * 1.08;
     function total() { return out.reduce(function (a, x) { return a + exSecs(x.prm); }, 0); }
+    // Last 3 felt hard: one fewer set on the extra exercises (not the main lifts), and 15 seconds more rest where it fits the time.
+    if (feel === 'hard') {
+      var before = total();
+      out.forEach(function (x) { x.prm.feelHard = true; if (!BY_ID[x.id].cmp && x.p !== 'core' && x.prm.sets > 2) x.prm.sets -= 1; });
+      var room = Math.max(fullBudget, before);
+      out.forEach(function (x) { if (total() + x.prm.sets * 15 <= room) x.prm.restAdd = 15; });
+    }
+    // Last 3 felt easy: one more set on the main lifts, if it fits the time.
+    if (feel === 'easy') out.forEach(function (x) {
+      if (BY_ID[x.id].cmp && x.p !== 'core' && x.prm.sets < cap && total() + 35 + x.prm.rest <= fullBudget) { x.prm.sets += 1; x.prm.feelEasy = true; }
+    });
     if (total() > limit && !profile.restOverride) {
       out.forEach(function (x) { if (x.prm.sets > 3) { x.prm.sets = 3; x.prm.trimmed = true; } });
       [[120, 75], [90, 60]].forEach(function (cap) {
@@ -189,7 +200,7 @@ var ENG = (function () {
     return out;
   }
 
-  function exSecs(prm) { return prm.sets * (35 + prm.rest); }
+  function exSecs(prm) { return prm.sets * (35 + prm.rest + (prm.restAdd || 0)); }
 
   // ---------- warm-up, finisher, cool-down ----------
   function finisherOn(p) { return p.finisher === undefined ? p.goal === 'fatloss' : !!p.finisher; }
@@ -266,17 +277,34 @@ var ENG = (function () {
       var last = h[h.length - 1].sets;
       var allTop = last.length >= prm.sets && last.every(function (s) { return s.r >= prm.hi; });
       var stall = h.length >= 3 && h.slice(-3).every(function (x) { return missed(x.sets, prm.lo); });
-      if (allTop) {
+      // Two sessions in a row with a grind and without hitting the top reps (not counting a session that already dropped).
+      var tough2 = h.length >= 2 && h.slice(-2).every(function (x) {
+        return x.k !== 'drop' && x.sets.some(function (st) { return st.e === 'grind'; }) && !(x.sets.length >= prm.sets && x.sets.every(function (st) { return st.r >= prm.hi; }));
+      });
+      var steps = allTop ? bumpSteps(last) : 0;
+      if (allTop && steps === 0) {
+        kind = 'hold';
+        for (i = 0; i < prm.sets; i++) { var hs = last[Math.min(i, last.length - 1)]; sets.push({ w: weighted ? hs.w : null, r: hs.r }); }
+        tag = 'Hit the reps, but it was a grind. Same weight to own it.';
+      } else if (allTop) {
         kind = 'bump';
+        var easyAll = steps === 2 ? ', every set felt easy' : ', you earned it';
         if (weighted) {
-          var nw = roundTo(last[0].w + step, step);
+          var topW = Math.max.apply(null, last.map(function (st) { return st.w || 0; }));
+          var nw = roundTo(topW + step * steps, step);
           for (i = 0; i < prm.sets; i++) sets.push({ w: nw, r: prm.lo });
-          tag = '↑ +' + fmtW(step) + ' ' + profile.units + ', you earned it';
+          tag = '↑ +' + fmtW(step * steps) + ' ' + profile.units + easyAll;
         } else {
-          var add = ex.sec ? 5 : 1;
+          var add = (ex.sec ? 5 : 1) * steps;
           for (i = 0; i < prm.sets; i++) sets.push({ w: null, r: (last[Math.min(i, last.length - 1)].r) + add });
-          tag = ex.sec ? '+5 sec, you earned it' : '+1 rep, you earned it';
+          tag = '+' + add + (ex.sec ? ' sec' : add === 1 ? ' rep' : ' reps') + easyAll;
         }
+      } else if (tough2 && weighted) {
+        kind = 'drop';
+        var dw = roundTo(last[0].w * 0.95, step);
+        if (dw >= last[0].w) dw = Math.max(0, last[0].w - step);
+        for (i = 0; i < prm.sets; i++) sets.push({ w: dw, r: prm.lo });
+        tag = 'Two tough sessions in a row: −5% to build back up';
       } else if (stall && weighted) {
         kind = 'reset';
         var rw = roundTo(last[0].w * 0.9, step);
@@ -297,6 +325,26 @@ var ENG = (function () {
       });
     }
     return { sets: sets, tag: tag, kind: kind };
+  }
+  // How many steps to add after hitting the top of the range: 0 if the last set was a grind, 2 if every set was easy.
+  function bumpSteps(sets) {
+    if (!sets.length) return 1;
+    if (sets[sets.length - 1].e === 'grind') return 0;
+    return sets.every(function (st) { return st.e === 'easy'; }) ? 2 : 1;
+  }
+  // Same muscles: same movement pattern, or a shared main muscle.
+  function sameMuscles(a, b) {
+    if (!a || !b) return false;
+    if (a.p === b.p) return true;
+    return (a.mus || []).some(function (m) { return (b.mus || []).indexOf(m) >= 0; });
+  }
+  // The workout-feel trend from the last 3 ratings: 'hard', 'easy' or ''.
+  function feelTrend(log) {
+    var f = log.slice(-3).map(function (l) { return l.feel; });
+    if (f.length < 3) return '';
+    if (f.every(function (x) { return x === 'Hard'; })) return 'hard';
+    if (f.every(function (x) { return x === 'Easy'; })) return 'easy';
+    return '';
   }
   function earnedBump(prm, logged) {
     return logged.length >= prm.sets && logged.every(function (s) { return s.r >= prm.hi; });
@@ -344,7 +392,7 @@ var ENG = (function () {
     ds: ds, parse: parse, daysBetween: daysBetween, addDays: addDays, weekStart: weekStart,
     generatePlan: generatePlan, buildDay: buildDay, eligible: eligible, params: params,
     stepOf: stepOf, roundTo: roundTo, unitLabel: unitLabel, fmtW: fmtW, lastSummary: lastSummary,
-    prefill: prefill, earnedBump: earnedBump, best: best, bestEver: bestEver, score: score,
+    prefill: prefill, earnedBump: earnedBump, bumpSteps: bumpSteps, sameMuscles: sameMuscles, feelTrend: feelTrend, best: best, bestEver: bestEver, score: score,
     targets: targets, streakWeeks: streakWeeks, easeFactor: easeFactor,
     finisherOn: finisherOn, finisher: finisher, warmup: warmup, cooldown: cooldown, totalMins: totalMins, cardioWeek: cardioWeek, exSecs: exSecs
   };

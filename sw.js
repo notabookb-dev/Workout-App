@@ -1,6 +1,6 @@
 // Service worker: offline support.
 // RELEASES: change VERSION on every release (v1 -> v2 -> v3...). That is the only edit needed.
-var VERSION = 'v1';
+var VERSION = 'v2';
 var SHELL = 'shell-' + VERSION;   // replaced every release
 var PHOTOS = 'photos';            // never replaced, so the 154 photos download once
 
