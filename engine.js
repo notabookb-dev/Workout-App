@@ -36,7 +36,8 @@ var ENG = (function () {
     muscle: { label: 'Build muscle', main: [3, 8, 12], acc: [3, 8, 12], rest: [90, 75] },
     fatloss: { label: 'Lose fat', main: [3, 10, 15], acc: [3, 10, 15], rest: [60, 60] },
     strength: { label: 'Get stronger', main: [4, 4, 6], acc: [3, 8, 12], rest: [150, 90] },
-    general: { label: 'General fitness', main: [3, 8, 12], acc: [3, 8, 12], rest: [75, 60] }
+    general: { label: 'General fitness', main: [3, 8, 12], acc: [3, 8, 12], rest: [75, 60] },
+    race: { label: 'Train for a race or distance', main: [3, 8, 12], acc: [3, 8, 12], rest: [75, 60] }
   };
 
   // ---------- dates ----------
@@ -263,7 +264,8 @@ var ENG = (function () {
   function missed(sets, lo) { return sets.some(function (s) { return s.r < lo; }); }
 
   // What to pre-fill today, following double progression.
-  function prefill(ex, prm, hist, profile, ease) {
+  // noEffort: the plain double-progression result, ignoring Easy/Grind taps (used for "Keep planned").
+  function prefill(ex, prm, hist, profile, ease, noEffort) {
     var step = stepOf(ex, profile.units);
     var weighted = ex.s > 0;
     var h = hist[ex.id] || [];
@@ -278,10 +280,10 @@ var ENG = (function () {
       var allTop = last.length >= prm.sets && last.every(function (s) { return s.r >= prm.hi; });
       var stall = h.length >= 3 && h.slice(-3).every(function (x) { return missed(x.sets, prm.lo); });
       // Two sessions in a row with a grind and without hitting the top reps (not counting a session that already dropped).
-      var tough2 = h.length >= 2 && h.slice(-2).every(function (x) {
+      var tough2 = !noEffort && h.length >= 2 && h.slice(-2).every(function (x) {
         return x.k !== 'drop' && x.sets.some(function (st) { return st.e === 'grind'; }) && !(x.sets.length >= prm.sets && x.sets.every(function (st) { return st.r >= prm.hi; }));
       });
-      var steps = allTop ? bumpSteps(last) : 0;
+      var steps = allTop ? (noEffort ? 1 : bumpSteps(last)) : 0;
       if (allTop && steps === 0) {
         kind = 'hold';
         for (i = 0; i < prm.sets; i++) { var hs = last[Math.min(i, last.length - 1)]; sets.push({ w: weighted ? hs.w : null, r: hs.r }); }
@@ -317,6 +319,8 @@ var ENG = (function () {
         }
       }
     }
+    // Changes driven by Easy/Grind taps also carry the plain plan, so the person can keep it.
+    var effortKind = !noEffort && (kind === 'hold' || kind === 'drop' || (kind === 'bump' && steps === 2)) ? kind : '';
     if (ease && !(ease.done || {})[ex.id]) {
       kind = 'ease';
       tag = 'Easing back in: lighter today';
@@ -324,7 +328,9 @@ var ENG = (function () {
         return weighted ? { w: roundTo(s.w * ease.factor, step), r: s.r } : { w: null, r: Math.max(prm.lo, Math.round(s.r * ease.factor)) };
       });
     }
-    return { sets: sets, tag: tag, kind: kind };
+    var res = { sets: sets, tag: tag, kind: kind };
+    if (effortKind) { res.effort = effortKind; res.planned = prefill(ex, prm, hist, profile, ease, true).sets; }
+    return res;
   }
   // How many steps to add after hitting the top of the range: 0 if the last set was a grind, 2 if every set was easy.
   function bumpSteps(sets) {
@@ -364,15 +370,95 @@ var ENG = (function () {
     var cm = p.units === 'kg' ? p.height : p.height * 2.54;
     var sAdj = p.sex === 'male' ? 5 : p.sex === 'female' ? -161 : -78;
     var bmr = 10 * kg + 6.25 * cm - 5 * p.age + sAdj;
-    var act = { desk: 1.3, feet: 1.45, physical: 1.6 }[p.activity || 'desk'] + (p.days || 3) * 0.03;
+    var lifts = !p.acts || p.acts.indexOf('weights') >= 0;
+    var act = { desk: 1.3, feet: 1.45, physical: 1.6 }[p.activity || 'desk'] + (lifts ? (p.days || 3) * 0.03 : 0) + Math.min(0.2, (p.cMinWk || 0) * 0.0006);
     var tdee = bmr * act;
     var fast = p.pace === 'faster';
-    var adj = { fatloss: fast ? -0.22 : -0.15, muscle: fast ? 0.12 : 0.08, strength: 0.05, general: 0 }[p.goal] || 0;
+    var adj = { fatloss: fast ? -0.22 : -0.15, muscle: fast ? 0.12 : 0.08, strength: 0.05, general: 0, race: 0 }[p.goal] || 0;
     var floor = p.sex === 'male' ? 1500 : p.sex === 'female' ? 1200 : 1350;
     var cal = Math.max(floor, Math.round(tdee * (1 + adj) / 10) * 10);
     var lb = kg / 0.4536;
     var protein = Math.min(220, Math.round(lb * (p.goal === 'general' ? 0.7 : 0.8) / 5) * 5);
     return { cal: cal, protein: protein, train: cal + 100, rest: Math.max(floor, cal - 100), floored: cal === floor };
+  }
+
+  // ---------- running, biking, walking ----------
+  var CARDIO = {
+    run: { label: 'Running', noun: 'run', verb: 'Run', mpu: 10, met: 9, easy: [3, 5] },
+    bike: { label: 'Biking', noun: 'ride', verb: 'Bike', mpu: 4, met: 7, easy: [10, 16] },
+    walk: { label: 'Walking', noun: 'walk', verb: 'Walk', mpu: 18, met: 3.5, easy: [2, 3] },
+    other: { label: 'Other cardio', noun: 'session', verb: 'Cardio', mpu: 0, met: 5, easy: [0, 0] }
+  };
+  var CACTS = ['run', 'bike', 'walk'];
+  // Weekly starting goals by experience: [beginner, intermediate, advanced]. Distance in miles; km = x1.6.
+  var GOAL_BASE = {
+    run: { dist: [8, 15, 25], time: [90, 150, 240], count: [3, 4, 5] },
+    bike: { dist: [30, 60, 100], time: [120, 180, 300], count: [3, 3, 4] },
+    walk: { dist: [10, 15, 20], time: [150, 210, 300], count: [4, 5, 6] }
+  };
+  function goalSuggest(act, m, per, exp, units) {
+    var i = exp === 'advanced' ? 2 : exp === 'intermediate' ? 1 : 0;
+    var v = GOAL_BASE[act][m][i];
+    if (m === 'dist' && units === 'kg') v = Math.round(v * 1.6);
+    if (per === 'month') v = m === 'count' ? v * 4 : Math.round(v * 4.3 / (m === 'time' ? 15 : 1)) * (m === 'time' ? 15 : 1);
+    return v;
+  }
+  function distUnit(units) { return units === 'kg' ? 'km' : 'mi'; }
+  // Which kind of cardio an older entry was ("Walk", "Bike"...).
+  function actOf(c) {
+    if (c.act) return c.act;
+    var t = (c.type || '').toLowerCase();
+    return t === 'run' || t === 'jog' ? 'run' : t === 'bike' ? 'bike' : t === 'walk' ? 'walk' : 'other';
+  }
+  function entryVal(c, m) { return m === 'dist' ? (c.dist || 0) : m === 'time' ? (c.secs != null ? c.secs / 60 : (c.min || 0)) : 1; }
+  function periodOf(per, day) {
+    if (per === 'month') { var p = day.split('-'); var dim = new Date(+p[0], +p[1], 0).getDate(); return [day.slice(0, 8) + '01', day.slice(0, 8) + String(dim).padStart(2, '0')]; }
+    var s = weekStart(day); return [s, addDays(s, 6)];
+  }
+  function inRange(c, r) { return c.d >= r[0] && c.d <= r[1]; }
+  // Where a goal stands today: how much is done, what pace keeps it on track, and what it takes to catch up.
+  function goalStatus(goal, act, cardio, today) {
+    var r = periodOf(goal.per, today);
+    var mine = (cardio || []).filter(function (c) { return actOf(c) === act; });
+    var done = mine.filter(function (c) { return inRange(c, r) && c.d <= today; }).reduce(function (a, c) { return a + entryVal(c, goal.m); }, 0);
+    var total = daysBetween(r[0], r[1]) + 1, elapsed = daysBetween(r[0], today) + 1, left = total - elapsed;
+    var expected = goal.target * elapsed / total;
+    var state = done >= goal.target ? 'done' : done >= expected * 0.9 ? 'ontrack' : 'behind';
+    // Typical sessions a week over the last 4 weeks (at least 2), to say what each session needs.
+    var recent = mine.filter(function (c) { return c.d > addDays(today, -28) && c.d <= today; }).length;
+    var perWk = Math.max(2, recent / 4);
+    var sessLeft = Math.max(1, Math.round(perWk * (left + 1) / 7));
+    var remain = Math.max(0, goal.target - done);
+    return { done: done, target: goal.target, start: r[0], end: r[1], daysLeft: left, expected: expected, state: state, behindBy: Math.max(0, expected - done), remain: remain, perSession: remain / sessLeft, sessLeft: sessLeft, pct: Math.min(1, goal.target ? done / goal.target : 0), expPct: Math.min(1, elapsed / total) };
+  }
+  // The last n weeks or months of a goal, oldest first.
+  function goalHistory(goal, act, cardio, today, n) {
+    var out = [], day = today;
+    for (var i = 0; i < n; i++) {
+      var r = periodOf(goal.per, day);
+      var v = (cardio || []).filter(function (c) { return actOf(c) === act && inRange(c, r); }).reduce(function (a, c) { return a + entryVal(c, goal.m); }, 0);
+      out.unshift({ start: r[0], end: r[1], v: v, hit: v >= goal.target });
+      day = addDays(r[0], -1);
+    }
+    return out;
+  }
+  // Rough weekly cardio minutes from goals, used to nudge daily activity in the calorie target.
+  function cardioMinWk(goals, acts) {
+    var m = 0;
+    (acts || []).forEach(function (a) {
+      var g = goals && goals[a]; if (!g || !CARDIO[a]) return;
+      var wk = g.per === 'month' ? g.target / 4.3 : g.target;
+      m += g.m === 'time' ? wk : g.m === 'dist' ? wk * CARDIO[a].mpu / (g.unit === 'km' ? 1.6 : 1) : wk * 30;
+    });
+    return Math.round(m);
+  }
+  // Estimated calories burned: by distance for running and walking, by time and speed for biking.
+  function burnKcal(c, kg, units) {
+    var a = actOf(c), mins = c.secs != null ? c.secs / 60 : (c.min || 0), km = (c.dist || 0) * (units === 'kg' ? 1 : 1.609);
+    if ((a === 'run' || a === 'walk') && km > 0) return Math.round(kg * km * (a === 'run' ? 1.0 : 0.55));
+    var met = CARDIO[a].met;
+    if (a === 'bike' && km > 0 && mins > 0) { var kmh = km / (mins / 60); met = kmh < 16 ? 4 : kmh < 19 ? 6.8 : kmh < 22 ? 8 : kmh < 26 ? 10 : 12; }
+    return Math.round(met * kg * mins / 60);
   }
 
   // ---------- progress helpers ----------
@@ -394,6 +480,7 @@ var ENG = (function () {
     stepOf: stepOf, roundTo: roundTo, unitLabel: unitLabel, fmtW: fmtW, lastSummary: lastSummary,
     prefill: prefill, earnedBump: earnedBump, bumpSteps: bumpSteps, sameMuscles: sameMuscles, feelTrend: feelTrend, best: best, bestEver: bestEver, score: score,
     targets: targets, streakWeeks: streakWeeks, easeFactor: easeFactor,
+    CARDIO: CARDIO, CACTS: CACTS, goalSuggest: goalSuggest, distUnit: distUnit, actOf: actOf, entryVal: entryVal, periodOf: periodOf, goalStatus: goalStatus, goalHistory: goalHistory, cardioMinWk: cardioMinWk, burnKcal: burnKcal,
     finisherOn: finisherOn, finisher: finisher, warmup: warmup, cooldown: cooldown, totalMins: totalMins, cardioWeek: cardioWeek, exSecs: exSecs
   };
 })();

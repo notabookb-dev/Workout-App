@@ -1,6 +1,6 @@
 // Service worker: offline support.
 // RELEASES: change VERSION on every release (v1 -> v2 -> v3...). That is the only edit needed.
-var VERSION = 'v2';
+var VERSION = 'v4';
 var SHELL = 'shell-' + VERSION;   // replaced every release
 var PHOTOS = 'photos';            // never replaced, so the 154 photos download once
 
@@ -43,6 +43,8 @@ self.addEventListener('activate', function (e) {
 
 self.addEventListener('message', function (e) {
   if (e.data === 'skipWaiting') self.skipWaiting();
+  // The app asks which version is running and shows it in its footer.
+  if (e.data === 'version' && e.ports && e.ports[0]) e.ports[0].postMessage({ version: VERSION });
 });
 
 self.addEventListener('fetch', function (e) {
